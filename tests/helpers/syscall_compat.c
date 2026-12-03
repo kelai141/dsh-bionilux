@@ -207,6 +207,29 @@ int main(void) {
     rc = raw_result(raw_statx(AT_FDCWD, guest, 0, STATX_BASIC_STATS, &sx));
     printf("raw_statx_guest=%s:%d\n", rc == 0 ? "ok" : "errno", errno);
 
+    /* Android's app seccomp filter traps these; the interposer must answer
+     * ENOSYS so libuv falls back to epoll and glibc falls back to faccessat. */
+#ifdef SYS_io_uring_setup
+    errno = 0;
+    rc = syscall(SYS_io_uring_setup, 8, NULL);
+    printf("io_uring_setup=%s:%d\n", rc == -1 ? "errno" : "unexpected", errno);
+#endif
+#ifdef SYS_io_uring_enter
+    errno = 0;
+    rc = syscall(SYS_io_uring_enter, -1, 0, 0, 0, NULL, 0);
+    printf("io_uring_enter=%s:%d\n", rc == -1 ? "errno" : "unexpected", errno);
+#endif
+#ifdef SYS_io_uring_register
+    errno = 0;
+    rc = syscall(SYS_io_uring_register, -1, 0, NULL, 0);
+    printf("io_uring_register=%s:%d\n", rc == -1 ? "errno" : "unexpected", errno);
+#endif
+#ifdef SYS_faccessat2
+    errno = 0;
+    rc = syscall(SYS_faccessat2, AT_FDCWD, guest, F_OK, 0);
+    printf("faccessat2=%s:%d\n", rc == -1 ? "errno" : "unexpected", errno);
+#endif
+
     (void)link_target;
     (void)exe_target;
     return 0;

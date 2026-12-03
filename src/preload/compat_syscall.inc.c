@@ -149,6 +149,11 @@ static long bn_compat_readlinkat_call(long dirfd, long path, long buf, long size
 }
 #endif
 
+static long __attribute__((unused)) bn_compat_unavailable(void) {
+    errno = ENOSYS;
+    return -1;
+}
+
 static long bn_compat_dispatch_locked(long nr, long a1, long a2, long a3,
                                       long a4, long a5, long a6) {
     switch (nr) {
@@ -166,6 +171,24 @@ static long bn_compat_dispatch_locked(long nr, long a1, long a2, long a3,
 #endif
 #ifdef SYS_readlink
     case SYS_readlink: return bn_compat_readlinkat_call(AT_FDCWD, a1, a2, a3);
+#endif
+#ifdef SYS_io_uring_setup
+    case SYS_io_uring_setup: return bn_compat_unavailable();
+#endif
+#ifdef SYS_io_uring_enter
+    case SYS_io_uring_enter: return bn_compat_unavailable();
+#endif
+#ifdef SYS_io_uring_register
+    case SYS_io_uring_register: return bn_compat_unavailable();
+#endif
+#ifdef SYS_faccessat2
+    case SYS_faccessat2: return bn_compat_unavailable();
+#endif
+#if defined(__aarch64__) && defined(SYS_sysinfo)
+    case SYS_sysinfo: return bn_compat_unavailable();
+#endif
+#if defined(__aarch64__) && defined(SYS_syslog)
+    case SYS_syslog: return bn_compat_unavailable();
 #endif
     default:
         return bn_compat_call(nr, a1, a2, a3, a4, a5, a6);
@@ -220,6 +243,22 @@ __asm__(
 #endif
 #ifdef SYS_readlink
     "    cmpl $" BN_ASM_STR(SYS_readlink) ", %edi\n"
+    "    je 1f\n"
+#endif
+#ifdef SYS_io_uring_setup
+    "    cmpl $" BN_ASM_STR(SYS_io_uring_setup) ", %edi\n"
+    "    je 1f\n"
+#endif
+#ifdef SYS_io_uring_enter
+    "    cmpl $" BN_ASM_STR(SYS_io_uring_enter) ", %edi\n"
+    "    je 1f\n"
+#endif
+#ifdef SYS_io_uring_register
+    "    cmpl $" BN_ASM_STR(SYS_io_uring_register) ", %edi\n"
+    "    je 1f\n"
+#endif
+#ifdef SYS_faccessat2
+    "    cmpl $" BN_ASM_STR(SYS_faccessat2) ", %edi\n"
     "    je 1f\n"
 #endif
     "    movq bn_compat_real_syscall(%rip), %r11\n"
@@ -282,6 +321,36 @@ __asm__(
 #endif
 #ifdef SYS_readlink
     "    mov x9, #" BN_ASM_STR(SYS_readlink) "\n"
+    "    cmp x0, x9\n"
+    "    b.eq 1f\n"
+#endif
+#ifdef SYS_io_uring_setup
+    "    mov x9, #" BN_ASM_STR(SYS_io_uring_setup) "\n"
+    "    cmp x0, x9\n"
+    "    b.eq 1f\n"
+#endif
+#ifdef SYS_io_uring_enter
+    "    mov x9, #" BN_ASM_STR(SYS_io_uring_enter) "\n"
+    "    cmp x0, x9\n"
+    "    b.eq 1f\n"
+#endif
+#ifdef SYS_io_uring_register
+    "    mov x9, #" BN_ASM_STR(SYS_io_uring_register) "\n"
+    "    cmp x0, x9\n"
+    "    b.eq 1f\n"
+#endif
+#ifdef SYS_faccessat2
+    "    mov x9, #" BN_ASM_STR(SYS_faccessat2) "\n"
+    "    cmp x0, x9\n"
+    "    b.eq 1f\n"
+#endif
+#if defined(__aarch64__) && defined(SYS_sysinfo)
+    "    mov x9, #" BN_ASM_STR(SYS_sysinfo) "\n"
+    "    cmp x0, x9\n"
+    "    b.eq 1f\n"
+#endif
+#if defined(__aarch64__) && defined(SYS_syslog)
+    "    mov x9, #" BN_ASM_STR(SYS_syslog) "\n"
     "    cmp x0, x9\n"
     "    b.eq 1f\n"
 #endif

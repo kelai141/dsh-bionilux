@@ -4,7 +4,8 @@
 # Julia/libuv call syscall(SYS_statx, ...) directly; named statx() hooks do
 # not see that. This test proves the syscall() interposer maps statx,
 # newfstatat, openat and readlinkat, forwards unknown numbers (0-6 args and
-# errno), and leaves fork/vfork working.
+# errno), answers Android-trapped io_uring/faccessat2 with ENOSYS, and leaves
+# fork/vfork working.
 set -euo pipefail
 
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -71,6 +72,10 @@ expect unknown_6         "ok"
 expect fork              "ok"
 expect vfork             "ok"
 expect raw_statx_guest   "errno:2"
+expect io_uring_setup    "errno:38"
+expect io_uring_enter    "errno:38"
+expect io_uring_register "errno:38"
+expect faccessat2        "errno:38"
 
 # Without a rootfs the same paths must behave like the host: the rootfs-only
 # marker disappears and the host-only file becomes visible.

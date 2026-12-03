@@ -14,12 +14,25 @@
 //   set_robust_list  nptl registers the robust-futex list of the current thread.
 //   rseq             restartable sequences (glibc >= 2.35).
 //
+// Three further calls are trapped but are not start-up only: `sysinfo` (179,
+// used by libuv and apt to size memory), `klogctl` (116, the kernel-log entry
+// behind syslog(3)) and `faccessat2` (439, glibc's first choice for access(2);
+// it falls back to faccessat on ENOSYS). They are ordinary libc functions with
+// one inline `svc` each, so the same instruction-level rewrite answers them with
+// -ENOSYS before the kernel can kill the process. On aarch64 116 is
+// `syslog`/klogctl, not `sysinfo`; the latter is 179.
+//
+// `io_uring_setup`/`io_uring_enter`/`io_uring_register` (425/426/427) have no glibc
+// wrapper: libuv calls them through libc's `syscall()` symbol, which
+// src/preload/compat_syscall.inc.c answers with -ENOSYS so Node falls back to
+// epoll.
+//
 // The per-thread site cannot be left to a SIGSYS handler even in principle:
 // start_thread blocks every signal before it calls these, and a trapped system
 // call while SIGSYS is blocked is fatal -- the kernel resets the handler to the
 // default action and kills the thread.
 //
-// Both are best-effort, so answering -ENOSYS is exactly what a kernel without
+// All of them are best-effort, so answering -ENOSYS is exactly what a kernel without
 // those features would do. The calls are inlined `svc` instructions in the
 // guest's libc, so the only place to change the answer is the instruction
 // itself. Each site is rewritten to a single instruction that leaves -ENOSYS in
@@ -29,8 +42,10 @@
 //
 // Measured on vivo V2425A (Android 17, targetSdk 34, arm64): /usr/bin/true and
 // dpkg-divert from the Debian rootfs both die at set_robust_list; with those
-// two calls answered by -ENOSYS both run to completion. The same three sites
-// carry the only two trapped calls in Debian trixie's glibc 2.41 aarch64.
+// two calls answered by -ENOSYS both run to completion. Debian trixie's glibc
+// 2.41 aarch64 carries one inline site each for sysinfo(179), klogctl(116) and
+// faccessat2(439), next to the two set_robust_list(99) sites and one rseq(293)
+// site (scanned 2026-12-03 from debian-minimal-aarch64 0.10.12).
 //
 // x86_64 guests are left alone: Android's emulator images answer these calls,
 // and the patch would need a different instruction sequence there. A libc whose
@@ -49,7 +64,10 @@ const MARKER = ['var', 'lib', 'bionilux', 'guest-libc-seccomp.json'];
 /** aarch64 system call numbers whose answer has to change. */
 const AARCH64_CALLS = new Map([
   [99, 'set_robust_list'],
+  [116, 'klogctl'],
+  [179, 'sysinfo'],
   [293, 'rseq'],
+  [439, 'faccessat2'],
 ]);
 
 const AARCH64_SVC = 0xd4000001;
@@ -71,7 +89,7 @@ function decodeMoveToX8(word) {
 }
 
 /**
- * Find the aarch64 call sites of the trapped start-up calls.
+ * Find the aarch64 call sites of the trapped calls.
  *
  * A site is an `svc #0` whose preceding instructions -- inside twelve, the
  * window glibc's syscall macro spans -- load the call number into x8. Reading
@@ -176,7 +194,7 @@ export async function ensureGuestLibcSeccompPatch(rootfs, options = {}) {
     return {
       status: 'unsupported',
       path: libc,
-      reason: 'no set_robust_list/rseq call site matched; the guest libc changed shape',
+      reason: 'no set_robust_list/klogctl/sysinfo/rseq/faccessat2 call site matched; the guest libc changed shape',
     };
   }
   const suffix = '.' + randomUUID() + '.tmp';

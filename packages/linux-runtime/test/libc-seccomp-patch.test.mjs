@@ -24,24 +24,35 @@ function words(...values) {
   return buffer;
 }
 
-test('finds set_robust_list and rseq call sites by their call number', () => {
+test('finds set_robust_list, rseq, klogctl, sysinfo and faccessat2 call sites by their call number', () => {
   const buffer = words(
     NOP, movzX8(99), SVC,
     NOP, NOP, movzX8(293), SVC,
+    NOP, movzX8(116), SVC,
+    NOP, movzX8(179), SVC,
+    NOP, movzX8(439), SVC,
     // A neighbouring call that must stay untouched.
     movzX8(98), SVC,
   );
   const sites = findAarch64CallSites(buffer);
-  assert.deepEqual(sites.map((site) => site.name), ['set_robust_list', 'rseq']);
-  assert.deepEqual(sites.map((site) => site.offset), [8, 24]);
+  assert.deepEqual(sites.map((site) => site.name), ['set_robust_list', 'rseq', 'klogctl', 'sysinfo', 'faccessat2']);
+  assert.deepEqual(sites.map((site) => site.offset), [8, 24, 36, 48, 60]);
+});
+
+test('aarch64 sysinfo is 179; 116 is klogctl, not sysinfo', () => {
+  // issue #43 的原始报告把 116 当成 sysinfo。arm64 上 116 是 syslog/klogctl，
+  // sysinfo 是 179；两个都必须被识别，且名字不能串。
+  assert.deepEqual(findAarch64CallSites(words(movzX8(116), SVC)).map((site) => site.name), ['klogctl']);
+  assert.deepEqual(findAarch64CallSites(words(movzX8(179), SVC)).map((site) => site.name), ['sysinfo']);
 });
 
 test('rewrites the trapped calls to -ENOSYS and leaves the rest byte for byte', () => {
-  const buffer = words(NOP, movzX8(99), SVC, NOP, movzX8(293), SVC);
+  const buffer = words(NOP, movzX8(99), SVC, NOP, movzX8(293), SVC, NOP, movzX8(116), SVC, NOP, movzX8(179), SVC, NOP, movzX8(439), SVC);
   const { buffer: patched, sites } = patchAarch64GuestBuffer(buffer);
-  assert.equal(sites.length, 2);
-  assert.equal(patched.readUInt32LE(8), MOVN_X0_ENOSYS);
-  assert.equal(patched.readUInt32LE(20), MOVN_X0_ENOSYS);
+  assert.equal(sites.length, 5);
+  for (const offset of [8, 20, 32, 44, 56]) {
+    assert.equal(patched.readUInt32LE(offset), MOVN_X0_ENOSYS);
+  }
   // The MOVZ that loads the call number stays: it is harmless and pitfalls no reader.
   assert.equal(patched.readUInt32LE(4), movzX8(99));
   assert.equal(patched.readUInt32LE(0), NOP);
@@ -63,13 +74,13 @@ async function rootfsWithLibc(bytes) {
 }
 
 test('ensure patches once and records the digest, then reports already', async () => {
-  const root = await rootfsWithLibc(words(NOP, movzX8(99), SVC, movzX8(293), SVC));
+  const root = await rootfsWithLibc(words(NOP, movzX8(99), SVC, movzX8(293), SVC, movzX8(116), SVC, movzX8(179), SVC, movzX8(439), SVC));
   const first = await ensureGuestLibcSeccompPatch(root, { architecture: 'arm64' });
   assert.equal(first.status, 'patched');
-  assert.deepEqual(first.sites.map((site) => site.name), ['set_robust_list', 'rseq']);
+  assert.deepEqual(first.sites.map((site) => site.name), ['set_robust_list', 'rseq', 'klogctl', 'sysinfo', 'faccessat2']);
   const marker = JSON.parse(await readFile(path.join(root, 'var', 'lib', 'bionilux', 'guest-libc-seccomp.json'), 'utf8'));
   assert.equal(marker.schemaVersion, 1);
-  assert.deepEqual(marker.sites.map((site) => site.name), ['set_robust_list', 'rseq']);
+  assert.deepEqual(marker.sites.map((site) => site.name), ['set_robust_list', 'rseq', 'klogctl', 'sysinfo', 'faccessat2']);
   assert.match(marker.patchedDigest, /^[0-9a-f]{64}$/);
 
   const second = await ensureGuestLibcSeccompPatch(root, { architecture: 'arm64' });
