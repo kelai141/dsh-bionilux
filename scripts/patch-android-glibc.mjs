@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Answer Android's trapped start-up system calls inside a guest glibc ELF.
+// Answer Android's trapped system calls inside a guest glibc ELF.
 //
 // Usage: patch-android-glibc.mjs FILE...
 //
 // The loader the APK ships and every rootfs copy of libc/ld.so contain the same
-// two inlined calls (set_robust_list, rseq). Android's app seccomp filter traps
-// both with SIGSYS, and they run before any LD_PRELOAD constructor, so the
-// instruction is the only place to change the answer. See
+// inlined calls (set_robust_list, rseq, klogctl, sysinfo, faccessat2).
+// Android's app seccomp
+// filter traps them with SIGSYS; set_robust_list/rseq run before any LD_PRELOAD
+// constructor, so the instruction is the only place to change the answer. See
 // packages/linux-runtime/modules/libc-seccomp-patch.js for the evidence.
 //
 // Non-aarch64 files are skipped: this encoding is AArch64 only, and the x86_64
@@ -35,7 +36,7 @@ for (const file of files) {
   }
   const { buffer, sites } = patchAarch64GuestBuffer(original);
   if (sites.length === 0) {
-    console.error(file + ': no set_robust_list/rseq call site found; refusing to ship it unpatched');
+    console.error(file + ': no set_robust_list/klogctl/sysinfo/rseq/faccessat2 call site found; refusing to ship it unpatched');
     failed = true;
     continue;
   }
