@@ -1183,6 +1183,7 @@ export class LinuxRuntimeManager {
       version: record.version,
       architecture: record.architecture,
       instanceId: record.instanceId,
+      pendingInstallId: record.pendingInstallId,
       paths: health.paths,
     });
   }
@@ -1429,7 +1430,8 @@ export class LinuxRuntimeManager {
       await removeTree(tombstone);
     }
     for (const entry of await readDirectoryEntries(paths.instances)) {
-      if (!entry.isDirectory() || entry.name === active?.instanceId) continue;
+      if (!entry.isDirectory() || entry.name === active?.instanceId ||
+          entry.name === active?.previousRuntime?.instanceId) continue;
       try {
         const value = JSON.parse(await fs.readFile(path.join(paths.instances, entry.name, 'metadata.json'), 'utf8'));
         // Only our completed/promoted single-active instances are disposable.
@@ -1963,20 +1965,24 @@ export class LinuxRuntimeManager {
    */
   async install(manifest, runtimeId = defaultRuntimeIdForArch(this.arch), options = {}) {
     const preserveGuestHome = options?.preserveGuestHome !== false;
-    return this._exclusive(() => this._installLocked(manifest, runtimeId, { preserveGuestHome }));
+    return this._exclusive(() => this._installLocked(manifest, runtimeId, {
+      preserveGuestHome, pendingInstallId: options?.pendingInstallId,
+    }));
   }
 
-  async installFromRootfsCandidate(manifest, runtimeId, candidateId) {
+  async installFromRootfsCandidate(manifest, runtimeId, candidateId, options = {}) {
     if (typeof this.claimRootfsCandidate !== 'function') {
       throw new Error('Rootfs candidate handoff requires a host claim handler');
     }
     if (typeof candidateId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(candidateId)) {
       throw new TypeError('Invalid rootfs candidate identifier');
     }
-    return this._exclusive(() => this._installLocked(manifest, runtimeId, { candidateId }));
+    return this._exclusive(() => this._installLocked(manifest, runtimeId, {
+      candidateId, pendingInstallId: options?.pendingInstallId,
+    }));
   }
 
-  async _installLocked(manifest, runtimeId, { preserveGuestHome = true, candidateId } = {}) {
+  async _installLocked(manifest, runtimeId, { preserveGuestHome = true, candidateId, pendingInstallId } = {}) {
     if (this.disposed) throw new Error('manager is disposed');
     const selection = selectRuntime(manifest, runtimeId, this.arch);
     if (candidateId !== undefined && selection.runtime.rootfsCandidateHandoff !== true) {
@@ -1984,6 +1990,8 @@ export class LinuxRuntimeManager {
     }
     await this._ensureDirectories();
     const previous = this._readActive();
+    if (previous?.pendingInstallId) throw new Error('The previous Linux installation still needs confirmation');
+    if (pendingInstallId !== undefined) assertSafeId(pendingInstallId, 'pendingInstallId');
     const instanceId = makeId(runtimeId);
     const staging = path.join(this._paths().staging, instanceId);
     const stagedInstance = path.join(staging, 'instance');
@@ -2034,6 +2042,7 @@ export class LinuxRuntimeManager {
         architecture: selection.runtime.architecture,
         nodeKey,
         activatedAt: new Date().toISOString(),
+        ...(pendingInstallId === undefined ? {} : { pendingInstallId, previousRuntime: previous ?? null }),
       };
       await fs.writeFile(
         path.join(stagedInstance, 'metadata.json'),
@@ -2056,7 +2065,7 @@ export class LinuxRuntimeManager {
       await this._writeActive(record);
       activated = true;
       this._probeVerdict = { key: this._probeKey(record, health.paths), checkedAt: Date.now(), ...probe };
-      if (previous && previous.instanceId !== record.instanceId) {
+      if (previous && pendingInstallId === undefined) {
         // Cleanup of the retired instance is best effort: the new runtime is
         // already active, so a stale directory must not turn a successful
         // install into a reported failure.
@@ -2090,9 +2099,45 @@ export class LinuxRuntimeManager {
     }
   }
 
+  /** The owning host calls this after it has saved the selected version and plugin. */
+  async finalizeInstall(id) {
+    return this._exclusive(async () => {
+      await this._ensureDirectories();
+      const record = this._readActive();
+      if (!record?.pendingInstallId || record.pendingInstallId !== id) return this.status();
+      const { previousRuntime, pendingInstallId, ...committed } = record;
+      await this._writeActive(committed);
+      await this._removePreviousInstance(previousRuntime, committed.nodeKey).catch(() => undefined);
+      return this._emitState();
+    });
+  }
+
+  async rollbackInstall(id) {
+    return this._exclusive(async () => {
+      await this._ensureDirectories();
+      const record = this._readActive();
+      if (!record?.pendingInstallId || record.pendingInstallId !== id) return this.status();
+      const previous = record.previousRuntime;
+      if (previous) {
+        const validation = this._validateActiveRecord(previous);
+        if (!validation.record || previous.pendingInstallId || previous.instanceId === record.instanceId) {
+          throw new Error('The retained Linux runtime record is invalid');
+        }
+        const health = this._healthForRecord(previous);
+        if (!health.healthy) throw new Error(`The retained Linux runtime is unhealthy: ${health.reason}`);
+        await this._writeActive(previous);
+      } else {
+        await this._removeActive();
+      }
+      this._probeVerdict = undefined;
+      await this._removePreviousInstance(record, previous?.nodeKey ?? previous?.nodeVersion).catch(() => undefined);
+      return this._emitState();
+    });
+  }
+
   async reinstall(manifest, runtimeId = defaultRuntimeIdForArch(this.arch), options = {}) {
     const preserveGuestHome = options?.preserveGuestHome === true;
-    return this.install(manifest, runtimeId, { preserveGuestHome });
+    return this.install(manifest, runtimeId, { preserveGuestHome, pendingInstallId: options?.pendingInstallId });
   }
 
   async uninstall() {
