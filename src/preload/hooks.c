@@ -1478,10 +1478,14 @@ char *__getcwd_chk(char *buf, size_t size, size_t buflen) {
 }
 
 int chmod(const char *path, mode_t mode) {
+#ifdef __x86_64__
+    return fchmodat(AT_FDCWD, path, mode, 0);
+#else
     typedef int (*fn_t)(const char *, mode_t);
     static _Thread_local fn_t real; REAL(real, "chmod");
     char buf[PATH_MAX];
     return real(bn_resolve(AT_FDCWD, path, buf, sizeof buf), mode);
+#endif
 }
 
 // coreutils' chmod prefers fchmodat, so this entry point is the one that
