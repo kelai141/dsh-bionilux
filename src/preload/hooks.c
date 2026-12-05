@@ -1682,6 +1682,9 @@ static int bn_link_or_copy(int fromfd, const char *from, int tofd, const char *t
 }
 
 int link(const char *from, const char *to) {
+#ifdef __x86_64__
+    return linkat(AT_FDCWD, from, AT_FDCWD, to, 0);
+#else
     typedef int (*fn_t)(const char *, const char *);
     static _Thread_local fn_t real; REAL(real, "link");
     char b1[PATH_MAX], b2[PATH_MAX];
@@ -1690,6 +1693,7 @@ int link(const char *from, const char *to) {
     int rc = real(f, t);
     if (rc == 0 || !bn_rootfs()) return rc;
     return bn_link_or_copy(AT_FDCWD, f, AT_FDCWD, t, 0, rc, errno);
+#endif
 }
 
 // An absolute symlink target is stored as its physical path, and readlink()
