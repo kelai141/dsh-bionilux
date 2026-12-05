@@ -1358,10 +1358,15 @@ int fstat64(int fd, struct stat64 *st) {
 }
 
 int access(const char *path, int mode) {
+    char buf[PATH_MAX];
+#if defined(__x86_64__)
+    // Android's x86_64 app filter allows the *at system calls used by bionic.
+    return syscall(SYS_faccessat, AT_FDCWD, bn_resolve(AT_FDCWD, path, buf, sizeof buf), mode);
+#else
     typedef int (*fn_t)(const char *, int);
     static _Thread_local fn_t real; REAL(real, "access");
-    char buf[PATH_MAX];
     return real(bn_resolve(AT_FDCWD, path, buf, sizeof buf), mode);
+#endif
 }
 
 // glibc implements euidaccess()/eaccess() in user space: it cannot use the
@@ -1547,6 +1552,9 @@ int rmdir(const char *path) {
 }
 
 int unlink(const char *path) {
+#if defined(__x86_64__)
+    return unlinkat(AT_FDCWD, path, 0);
+#else
     typedef int (*fn_t)(const char *);
     static _Thread_local fn_t real; REAL(real, "unlink");
     char buf[PATH_MAX];
@@ -1554,6 +1562,7 @@ int unlink(const char *path) {
     int rc = real(t);
     if (rc == 0) bn_shadow_forget_path(AT_FDCWD, t);
     return rc;
+#endif
 }
 
 int unlinkat(int dirfd, const char *path, int flags) {
@@ -1567,12 +1576,16 @@ int unlinkat(int dirfd, const char *path, int flags) {
 }
 
 int rename(const char *from, const char *to) {
+#if defined(__x86_64__)
+    return renameat(AT_FDCWD, from, AT_FDCWD, to);
+#else
     typedef int (*fn_t)(const char *, const char *);
     static _Thread_local fn_t real; REAL(real, "rename");
     char b1[PATH_MAX], b2[PATH_MAX];
     const char *f = bn_resolve(AT_FDCWD, from, b1, sizeof b1);
     const char *t = bn_resolve(AT_FDCWD, to, b2, sizeof b2);
     return real(f, t);
+#endif
 }
 
 int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {

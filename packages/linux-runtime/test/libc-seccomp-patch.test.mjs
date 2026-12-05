@@ -114,8 +114,8 @@ test('ensure refuses to guess when no call site matches', async () => {
 test('ensure leaves other architectures and a missing libc alone', async () => {
   const root = await rootfsWithLibc(words(NOP, movzX8(99), SVC));
   assert.deepEqual(
-    await ensureGuestLibcSeccompPatch(root, { architecture: 'x64' }),
-    { status: 'skipped', path: guestLibcPath(root), reason: 'unsupported architecture x64' },
+    await ensureGuestLibcSeccompPatch(root, { architecture: 'riscv64' }),
+    { status: 'skipped', path: guestLibcPath(root), reason: 'unsupported architecture riscv64' },
   );
   const empty = await mkdtemp(path.join(tmpdir(), 'guest-libc-empty-'));
   const missing = await ensureGuestLibcSeccompPatch(empty, { architecture: 'arm64' });
