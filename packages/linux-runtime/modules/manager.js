@@ -1633,7 +1633,7 @@ export class LinuxRuntimeManager {
     }
   }
 
-  async _prepareRootfs(instance, signal) {
+  async _prepareRootfs(instance, signal, previous) {
     const script = path.join(instance.backend, 'scripts', 'prepare-rootfs.sh');
     // Release rootfs archives intentionally omit resolv.conf. Keep a valid guest
     // file if a caller already supplied one; otherwise obtain reachable
@@ -1642,17 +1642,27 @@ export class LinuxRuntimeManager {
     let dns = { servers: [], source: 'existing' };
     if (!resolv.usable) {
       assertResolvConfWritable(resolv);
-      dns = await resolveDnsServers({
-        dnsServers: this.dnsServers,
-        dnsServersProvider: this.dnsServersProvider,
-        dnsProbe: this.dnsProbe,
-        dnsProbeTimeoutMs: this.dnsProbeTimeoutMs,
-        allowPublicDnsFallback: process.platform === 'android',
-        requireDns: process.platform === 'android',
-        platform: process.platform,
-        rootfs: instance.rootfs,
-        signal,
-      });
+      try {
+        dns = await resolveDnsServers({
+          dnsServers: this.dnsServers,
+          dnsServersProvider: this.dnsServersProvider,
+          dnsProbe: this.dnsProbe,
+          dnsProbeTimeoutMs: this.dnsProbeTimeoutMs,
+          allowPublicDnsFallback: process.platform === 'android',
+          requireDns: process.platform === 'android',
+          platform: process.platform,
+          rootfs: instance.rootfs,
+          signal,
+        });
+      } catch (error) {
+        if (error.code !== 'ERR_RUNTIME_DNS_UNAVAILABLE' || !previous) throw error;
+        // Offline replacements can reuse addresses from the last active guest.
+        const etc = path.join(previous.rootfs, 'etc');
+        if (![previous.root, previous.rootfs, etc].every(directoryExists)) throw error;
+        const priorDns = inspectResolvConf(path.join(etc, 'resolv.conf'));
+        if (!priorDns.usable) throw error;
+        dns = { servers: priorDns.servers, source: 'previous' };
+      }
     }
     const args = [script, '--rootfs', instance.rootfs, '--relative-links'];
     if (dns.servers.length > 0) args.push('--dns', dns.servers.join(' '));
@@ -2028,11 +2038,11 @@ export class LinuxRuntimeManager {
       } else {
         await this.claimRootfsCandidate(candidateId, selection.runtime.rootfsAsset, instance.rootfs);
       }
-      await this._prepareRootfs(instance);
+      const previousInstance = previous && this._instancePaths(previous.instanceId);
+      await this._prepareRootfs(instance, undefined, previousInstance);
       await this._prepareHostPaths(instance.rootfs, [nodeResult.node]);
-      if (previous && preserveGuestHome) {
-        const previousRootfs = this._instancePaths(previous.instanceId).rootfs;
-        await this._preserveGuestHome(previousRootfs, instance.rootfs);
+      if (previousInstance && preserveGuestHome) {
+        await this._preserveGuestHome(previousInstance.rootfs, instance.rootfs);
       }
       const record = {
         schemaVersion: ACTIVE_SCHEMA_VERSION,
