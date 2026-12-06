@@ -1569,6 +1569,19 @@ int unlink(const char *path) {
 #endif
 }
 
+#ifdef __x86_64__
+int dup2(int oldfd, int newfd) {
+    if (oldfd == newfd) {
+        return fcntl(oldfd, F_GETFD) < 0 ? -1 : newfd;
+    }
+    return dup3(oldfd, newfd, 0);
+}
+
+pid_t getpgrp(void) {
+    return getpgid(0);
+}
+#endif
+
 int unlinkat(int dirfd, const char *path, int flags) {
     typedef int (*fn_t)(int, const char *, int);
     static _Thread_local fn_t real; REAL(real, "unlinkat");
