@@ -1546,10 +1546,14 @@ int mknodat(int dirfd, const char *path, mode_t mode, dev_t dev) {
 }
 
 int mkdir(const char *path, mode_t mode) {
+#if defined(__x86_64__)
+    return mkdirat(AT_FDCWD, path, mode);
+#else
     typedef int (*fn_t)(const char *, mode_t);
     static _Thread_local fn_t real; REAL(real, "mkdir");
     char buf[PATH_MAX];
     return real(bn_resolve(AT_FDCWD, path, buf, sizeof buf), mode);
+#endif
 }
 
 int mkdirat(int dirfd, const char *path, mode_t mode) {
@@ -2072,6 +2076,30 @@ int setresgid(gid_t r, gid_t e, gid_t s) {
     bn_set_gid(r, e, s);
     return 0;
 }
+
+#if defined(__x86_64__)
+// libtinfo temporarily selects the real IDs when opening the terminfo database.
+// The application process has one real identity and cannot change its filesystem
+// credentials through these syscalls. Report the current guest identity without
+// attempting a filesystem credential transition. Outside the guest use libc.
+int setfsuid(uid_t uid) {
+    typedef int (*fn_t)(uid_t);
+    static _Thread_local fn_t real; REAL(real, "setfsuid");
+    if (!real) { errno = ENOSYS; return -1; }
+    if (bn_rootfs() && bn_fake_root() && bn_equal_access_credentials())
+        return (int)bn_veuid;
+    return real(uid);
+}
+
+int setfsgid(gid_t gid) {
+    typedef int (*fn_t)(gid_t);
+    static _Thread_local fn_t real; REAL(real, "setfsgid");
+    if (!real) { errno = ENOSYS; return -1; }
+    if (bn_rootfs() && bn_fake_root() && bn_equal_access_credentials())
+        return (int)bn_vegid;
+    return real(gid);
+}
+#endif
 
 // apt's http method drops privileges before fetching, and reports "Could not
 // switch group" when these fail. Supplementary groups cannot be changed, so
