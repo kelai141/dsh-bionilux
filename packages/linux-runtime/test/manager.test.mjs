@@ -1,6 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { getServers, setServers } from 'node:dns';
 import { chmod, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -1496,6 +1497,43 @@ test('restored instances require proof; cache expires, failures recover and chan
   await manager.execute({ command: 'echo reproved' });
   assert.equal(manager.status().healthy, true);
   await manager.dispose();
+});
+
+test('an offline Android replacement can reuse the active guest resolver', async (t) => {
+  const fixture = makeManifest();
+  const { manager } = makeManager(fixture, { dataDir: tempDir() });
+  const root = tempDir();
+  const instance = { root, rootfs: path.join(root, 'rootfs'), backend: path.join(root, 'backend') };
+  const previousRoot = tempDir();
+  const previous = { root: previousRoot, rootfs: path.join(previousRoot, 'rootfs') };
+  const etc = path.join(previous.rootfs, 'etc');
+  const config = path.join(etc, 'resolv.conf');
+  await mkdir(instance.rootfs, { recursive: true });
+  await mkdir(etc, { recursive: true });
+  await writeFile(config, 'nameserver 127.0.0.1\nnameserver 192.0.2.1\n');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const hostResolvers = getServers();
+  t.after(async () => {
+    Object.defineProperty(process, 'platform', platform);
+    setServers(hostResolvers);
+    await manager.dispose();
+  });
+  setServers([]);
+  Object.defineProperty(process, 'platform', { ...platform, value: 'android' });
+  manager.dnsProbe = async () => false;
+  const configure = [];
+  manager._runManaged = async ({ args }) => {
+    configure.push(args.slice(-2));
+    return { exitCode: 0 };
+  };
+
+  await manager._prepareRootfs(instance, undefined, previous);
+  assert.deepEqual(configure, [['--dns', '192.0.2.1']]);
+  await assert.rejects(manager._prepareRootfs(instance), { code: 'ERR_RUNTIME_DNS_UNAVAILABLE' });
+  await rm(config);
+  await symlink(path.join(root, 'untrusted-resolver'), config);
+  await assert.rejects(manager._prepareRootfs(instance, undefined, previous), { code: 'ERR_RUNTIME_DNS_UNAVAILABLE' });
+  assert.deepEqual(configure, [['--dns', '192.0.2.1']]);
 });
 
 test('Android rootfs preparation gives mksh a private TMPDIR and cleans it after success and failure', async (t) => {
