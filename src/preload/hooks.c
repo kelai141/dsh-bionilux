@@ -1369,11 +1369,8 @@ int access(const char *path, int mode) {
 #endif
 }
 
-// glibc implements euidaccess()/eaccess() in user space: it cannot use the
-// access(2) syscall, because that tests the *real* uid, so it stat()s the path
-// itself and compares the mode bits against the effective uid. That stat is an
-// internal call no preload can see, so an absolute guest path reaches the host
-// and reports ENOENT.
+// glibc checks effective credentials inside euidaccess()/eaccess(). Its
+// internal file checks do not pass through the path hooks, so map the path here.
 //
 // GNU make uses eaccess() to decide whether a recipe command is executable.
 // When it says no, make reports "No such file or directory" and gives up
@@ -1381,7 +1378,19 @@ int access(const char *path, int mode) {
 // syscall trace. That broke make's direct-exec path (any recipe or $(shell ...)
 // command without shell metacharacters) and with it a kernel build. Mapping the
 // path here lets the real eaccess() stat the physical file, which exists.
+#ifdef __x86_64__
+static int bn_equal_access_credentials(void) {
+    // Use the kernel identities because the preload can report virtual root.
+    return syscall(SYS_getuid) == syscall(SYS_geteuid) &&
+           syscall(SYS_getgid) == syscall(SYS_getegid);
+}
+#endif
+
 int euidaccess(const char *path, int mode) {
+#ifdef __x86_64__
+    // glibc's equal-credentials fast path calls the hidden legacy access.
+    if (bn_equal_access_credentials()) return access(path, mode);
+#endif
     typedef int (*fn_t)(const char *, int);
     static _Thread_local fn_t real; REAL(real, "euidaccess");
     if (!real) { errno = ENOSYS; return -1; }
@@ -1390,6 +1399,9 @@ int euidaccess(const char *path, int mode) {
 }
 
 int eaccess(const char *path, int mode) {
+#ifdef __x86_64__
+    if (bn_equal_access_credentials()) return access(path, mode);
+#endif
     typedef int (*fn_t)(const char *, int);
     static _Thread_local fn_t real; REAL(real, "eaccess");
     if (!real) return euidaccess(path, mode);
