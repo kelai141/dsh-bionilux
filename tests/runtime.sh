@@ -51,6 +51,10 @@ for test in group hosts spawn temporary readlink process pclose-race exec path-i
     fi
 done
 env -i PATH=/usr/bin:/bin BIONILUX_ROOTFS="$TMP/root" BIONILUX_BINARY_PATH="$LAUNCHER" "$TMP/hooks-unit"
+if [[ "$(uname -m)" = x86_64 ]]; then
+    env -i PATH=/usr/bin:/bin LD_PRELOAD="$TMP/preload.so" \
+        BIONILUX_ROOTFS="$TMP/root" BIONILUX_FAKE_ROOT=1 "$TMP/probe" terminal-fsids
+fi
 for test in group process; do
     env -i PATH=/usr/bin:/bin LD_PRELOAD="$TMP/preload.so" BIONILUX_DNS=0 \
         BIONILUX_ROOTFS="$TMP/root" BIONILUX_BINARY_PATH="$LAUNCHER" BIONILUX_PRELOAD="$TMP/preload.so" \
