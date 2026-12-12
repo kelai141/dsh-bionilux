@@ -47,9 +47,9 @@
 // faccessat2(439), next to the two set_robust_list(99) sites and one rseq(293)
 // site (scanned 2026-12-03 from debian-minimal-aarch64 0.10.12).
 //
-// x86_64 guests are left alone: Android's emulator images answer these calls,
-// and the patch would need a different instruction sequence there. A libc whose
-// code does not match the expected shapes is reported, never guessed at:
+// x86_64 Android 15 also traps the optional TLS calls. Its exact instruction
+// patterns and syscall numbers are handled separately. A libc whose code does
+// not match the expected shapes is reported, never guessed at:
 // silently doing nothing would move the failure back to a "Bad system call"
 // nobody can place.
 
@@ -57,6 +57,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { patchX86AndroidLibc } from './x86-android-loader.js';
 
 /** Records which libc digest is patched, so a repeated ensure costs one read. */
 const MARKER = ['var', 'lib', 'bionilux', 'guest-libc-seccomp.json'];
@@ -129,16 +130,17 @@ export function patchAarch64GuestBuffer(buffer) {
 }
 
 /** Locate the guest libc, following the merged-usr layouts Debian ships. */
-export function guestLibcPath(rootfs) {
+export function guestLibcPath(rootfs, architecture = 'arm64') {
+  const libDirectory = architecture === 'x64' ? 'x86_64-linux-gnu' : 'aarch64-linux-gnu';
   const candidates = [
-    ['usr', 'lib', 'aarch64-linux-gnu', 'libc.so.6'],
-    ['lib', 'aarch64-linux-gnu', 'libc.so.6'],
+    ['usr', 'lib', libDirectory, 'libc.so.6'],
+    ['lib', libDirectory, 'libc.so.6'],
   ];
   for (const parts of candidates) {
     const candidate = path.join(rootfs, ...parts);
     if (existsSync(candidate)) return candidate;
   }
-  return path.join(rootfs, 'usr', 'lib', 'aarch64-linux-gnu', 'libc.so.6');
+  return path.join(rootfs, 'usr', 'lib', libDirectory, 'libc.so.6');
 }
 
 function digestOf(buffer) {
@@ -158,8 +160,9 @@ function digestOf(buffer) {
  */
 export async function ensureGuestLibcSeccompPatch(rootfs, options = {}) {
   const log = options.log ?? (() => {});
-  const libc = guestLibcPath(rootfs);
-  if (options.architecture !== undefined && options.architecture !== 'arm64') {
+  const architecture = options.architecture ?? 'arm64';
+  const libc = guestLibcPath(rootfs, architecture);
+  if (architecture !== 'arm64' && architecture !== 'x64') {
     return { status: 'skipped', path: libc, reason: 'unsupported architecture ' + options.architecture };
   }
   if (!existsSync(libc)) {
@@ -189,7 +192,13 @@ export async function ensureGuestLibcSeccompPatch(rootfs, options = {}) {
   if (marker !== null && marker.patchedDigest === digest) {
     return { status: 'already', path: libc };
   }
-  const { buffer, sites } = patchAarch64GuestBuffer(original);
+  let patch;
+  try {
+    patch = architecture === 'x64' ? patchX86AndroidLibc(original) : patchAarch64GuestBuffer(original);
+  } catch (error) {
+    return { status: 'unsupported', path: libc, reason: error.message };
+  }
+  const { buffer, sites } = patch;
   if (sites.length === 0) {
     return {
       status: 'unsupported',

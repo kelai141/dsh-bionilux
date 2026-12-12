@@ -15,16 +15,25 @@
 // contains no call site fails the run instead of shipping unpatched.
 import { readFile, writeFile } from 'node:fs/promises';
 import { patchAarch64GuestBuffer } from '../packages/linux-runtime/modules/libc-seccomp-patch.js';
+import { patchX86AndroidLoader } from '../packages/linux-runtime/modules/x86-android-loader.js';
 
 const AARCH64_MACHINE = 0xb7;
-const files = process.argv.slice(2);
+const args = process.argv.slice(2);
+const x86Loader = args[0] === '--x86-loader';
+const files = x86Loader ? args.slice(1) : args;
 if (files.length === 0) {
-  console.error('usage: patch-android-glibc.mjs FILE...');
+  console.error('usage: patch-android-glibc.mjs [--x86-loader] FILE...');
   process.exit(2);
 }
 let failed = false;
 for (const file of files) {
   const original = await readFile(file);
+  if (x86Loader) {
+    const { buffer, sites } = patchX86AndroidLoader(original);
+    if (sites.some(site => !site.already)) await writeFile(file, buffer);
+    console.log(file + ': ' + sites.map(site => `${site.name}@${site.offset}`).join(', '));
+    continue;
+  }
   if (original.length < 20 || original.readUInt32BE(0) !== 0x7f454c46) {
     console.error(file + ': not an ELF file');
     failed = true;

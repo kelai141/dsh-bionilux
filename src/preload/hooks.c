@@ -1358,17 +1358,19 @@ int fstat64(int fd, struct stat64 *st) {
 }
 
 int access(const char *path, int mode) {
+    char buf[PATH_MAX];
+#if defined(__x86_64__)
+    // Android's x86_64 app filter allows the *at system calls used by bionic.
+    return syscall(SYS_faccessat, AT_FDCWD, bn_resolve(AT_FDCWD, path, buf, sizeof buf), mode);
+#else
     typedef int (*fn_t)(const char *, int);
     static _Thread_local fn_t real; REAL(real, "access");
-    char buf[PATH_MAX];
     return real(bn_resolve(AT_FDCWD, path, buf, sizeof buf), mode);
+#endif
 }
 
-// glibc implements euidaccess()/eaccess() in user space: it cannot use the
-// access(2) syscall, because that tests the *real* uid, so it stat()s the path
-// itself and compares the mode bits against the effective uid. That stat is an
-// internal call no preload can see, so an absolute guest path reaches the host
-// and reports ENOENT.
+// glibc checks effective credentials inside euidaccess()/eaccess(). Its
+// internal file checks do not pass through the path hooks, so map the path here.
 //
 // GNU make uses eaccess() to decide whether a recipe command is executable.
 // When it says no, make reports "No such file or directory" and gives up
@@ -1376,7 +1378,19 @@ int access(const char *path, int mode) {
 // syscall trace. That broke make's direct-exec path (any recipe or $(shell ...)
 // command without shell metacharacters) and with it a kernel build. Mapping the
 // path here lets the real eaccess() stat the physical file, which exists.
+#ifdef __x86_64__
+static int bn_equal_access_credentials(void) {
+    // Use the kernel identities because the preload can report virtual root.
+    return syscall(SYS_getuid) == syscall(SYS_geteuid) &&
+           syscall(SYS_getgid) == syscall(SYS_getegid);
+}
+#endif
+
 int euidaccess(const char *path, int mode) {
+#ifdef __x86_64__
+    // glibc's equal-credentials fast path calls the hidden legacy access.
+    if (bn_equal_access_credentials()) return access(path, mode);
+#endif
     typedef int (*fn_t)(const char *, int);
     static _Thread_local fn_t real; REAL(real, "euidaccess");
     if (!real) { errno = ENOSYS; return -1; }
@@ -1385,6 +1399,9 @@ int euidaccess(const char *path, int mode) {
 }
 
 int eaccess(const char *path, int mode) {
+#ifdef __x86_64__
+    if (bn_equal_access_credentials()) return access(path, mode);
+#endif
     typedef int (*fn_t)(const char *, int);
     static _Thread_local fn_t real; REAL(real, "eaccess");
     if (!real) return euidaccess(path, mode);
@@ -1473,10 +1490,14 @@ char *__getcwd_chk(char *buf, size_t size, size_t buflen) {
 }
 
 int chmod(const char *path, mode_t mode) {
+#ifdef __x86_64__
+    return fchmodat(AT_FDCWD, path, mode, 0);
+#else
     typedef int (*fn_t)(const char *, mode_t);
     static _Thread_local fn_t real; REAL(real, "chmod");
     char buf[PATH_MAX];
     return real(bn_resolve(AT_FDCWD, path, buf, sizeof buf), mode);
+#endif
 }
 
 // coreutils' chmod prefers fchmodat, so this entry point is the one that
@@ -1525,10 +1546,14 @@ int mknodat(int dirfd, const char *path, mode_t mode, dev_t dev) {
 }
 
 int mkdir(const char *path, mode_t mode) {
+#if defined(__x86_64__)
+    return mkdirat(AT_FDCWD, path, mode);
+#else
     typedef int (*fn_t)(const char *, mode_t);
     static _Thread_local fn_t real; REAL(real, "mkdir");
     char buf[PATH_MAX];
     return real(bn_resolve(AT_FDCWD, path, buf, sizeof buf), mode);
+#endif
 }
 
 int mkdirat(int dirfd, const char *path, mode_t mode) {
@@ -1547,6 +1572,9 @@ int rmdir(const char *path) {
 }
 
 int unlink(const char *path) {
+#if defined(__x86_64__)
+    return unlinkat(AT_FDCWD, path, 0);
+#else
     typedef int (*fn_t)(const char *);
     static _Thread_local fn_t real; REAL(real, "unlink");
     char buf[PATH_MAX];
@@ -1554,7 +1582,21 @@ int unlink(const char *path) {
     int rc = real(t);
     if (rc == 0) bn_shadow_forget_path(AT_FDCWD, t);
     return rc;
+#endif
 }
+
+#ifdef __x86_64__
+int dup2(int oldfd, int newfd) {
+    if (oldfd == newfd) {
+        return fcntl(oldfd, F_GETFD) < 0 ? -1 : newfd;
+    }
+    return dup3(oldfd, newfd, 0);
+}
+
+pid_t getpgrp(void) {
+    return getpgid(0);
+}
+#endif
 
 int unlinkat(int dirfd, const char *path, int flags) {
     typedef int (*fn_t)(int, const char *, int);
@@ -1567,12 +1609,16 @@ int unlinkat(int dirfd, const char *path, int flags) {
 }
 
 int rename(const char *from, const char *to) {
+#if defined(__x86_64__)
+    return renameat(AT_FDCWD, from, AT_FDCWD, to);
+#else
     typedef int (*fn_t)(const char *, const char *);
     static _Thread_local fn_t real; REAL(real, "rename");
     char b1[PATH_MAX], b2[PATH_MAX];
     const char *f = bn_resolve(AT_FDCWD, from, b1, sizeof b1);
     const char *t = bn_resolve(AT_FDCWD, to, b2, sizeof b2);
     return real(f, t);
+#endif
 }
 
 int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
@@ -1669,6 +1715,9 @@ static int bn_link_or_copy(int fromfd, const char *from, int tofd, const char *t
 }
 
 int link(const char *from, const char *to) {
+#ifdef __x86_64__
+    return linkat(AT_FDCWD, from, AT_FDCWD, to, 0);
+#else
     typedef int (*fn_t)(const char *, const char *);
     static _Thread_local fn_t real; REAL(real, "link");
     char b1[PATH_MAX], b2[PATH_MAX];
@@ -1677,6 +1726,7 @@ int link(const char *from, const char *to) {
     int rc = real(f, t);
     if (rc == 0 || !bn_rootfs()) return rc;
     return bn_link_or_copy(AT_FDCWD, f, AT_FDCWD, t, 0, rc, errno);
+#endif
 }
 
 // An absolute symlink target is stored as its physical path, and readlink()
@@ -2026,6 +2076,30 @@ int setresgid(gid_t r, gid_t e, gid_t s) {
     bn_set_gid(r, e, s);
     return 0;
 }
+
+#if defined(__x86_64__)
+// libtinfo temporarily selects the real IDs when opening the terminfo database.
+// The application process has one real identity and cannot change its filesystem
+// credentials through these syscalls. Report the current guest identity without
+// attempting a filesystem credential transition. Outside the guest use libc.
+int setfsuid(uid_t uid) {
+    typedef int (*fn_t)(uid_t);
+    static _Thread_local fn_t real; REAL(real, "setfsuid");
+    if (!real) { errno = ENOSYS; return -1; }
+    if (bn_rootfs() && bn_fake_root() && bn_equal_access_credentials())
+        return (int)bn_veuid;
+    return real(uid);
+}
+
+int setfsgid(gid_t gid) {
+    typedef int (*fn_t)(gid_t);
+    static _Thread_local fn_t real; REAL(real, "setfsgid");
+    if (!real) { errno = ENOSYS; return -1; }
+    if (bn_rootfs() && bn_fake_root() && bn_equal_access_credentials())
+        return (int)bn_vegid;
+    return real(gid);
+}
+#endif
 
 // apt's http method drops privileges before fetching, and reports "Could not
 // switch group" when these fail. Supplementary groups cannot be changed, so

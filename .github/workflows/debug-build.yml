@@ -392,8 +392,15 @@ jobs:
           # site is therefore the only place that can answer -ENOSYS; a loader
           # shipped unpatched makes every guest die with a bare "Bad system call"
           # (measured on vivo V2425A, Android 17, targetSdk 34).
-          sudo env "PATH=$PATH" node scripts/patch-android-glibc.mjs \
-            "$stage/bionilux-loader-$ARCH.so"
+          if [[ "$ARCH" == x86_64 ]]; then
+            # API 35 traps the loader's legacy access(2) of /etc/ld.so.preload
+            # before the explicit Bionilux preload can run.
+            sudo env "PATH=$PATH" node scripts/patch-android-glibc.mjs --x86-loader \
+              "$stage/bionilux-loader-$ARCH.so"
+          else
+            sudo env "PATH=$PATH" node scripts/patch-android-glibc.mjs \
+              "$stage/bionilux-loader-$ARCH.so"
+          fi
           # That instruction patch covers the start-up calls glibc makes while
           # signals are still blocked (plus the later sysinfo/klogctl/faccessat2
           # sites).
@@ -413,6 +420,8 @@ jobs:
             # Direct invocation must recognize the loader as the program.
             # An e_entry rewrite passed structural checks but crashed here.
             qemu-aarch64-static "$stage/bionilux-loader-$ARCH.so" --version
+          else
+            "$stage/bionilux-loader-$ARCH.so" --version
           fi
           sudo sh scripts/prepare-rootfs.sh --rootfs "$rootfs" --relative-links
           sudo sh scripts/prepare-rootfs.sh --rootfs "$rootfs" --relative-links --verify

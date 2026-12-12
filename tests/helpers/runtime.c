@@ -15,6 +15,11 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__x86_64__)
+#include <sys/fsuid.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#endif
 
 static void check_group(void) {
     struct group gr, *out;
@@ -399,6 +404,19 @@ int main(int argc, char **argv) {
         int status;
         assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
+#if defined(__x86_64__)
+    else if (!strcmp(argv[1], "terminal-fsids")) {
+        const long real_uid = syscall(SYS_geteuid);
+        const long real_gid = syscall(SYS_getegid);
+        assert(seteuid(1234) == 0 && setegid(2345) == 0);
+        assert(setfsuid((uid_t)-1) == 1234 && setfsgid((gid_t)-1) == 2345);
+        assert(setfsuid(0) == 1234 && setfsgid(0) == 2345);
+        assert(syscall(SYS_geteuid) == real_uid && syscall(SYS_getegid) == real_gid);
+        assert(mkdir("/tmp/pty-test", 0700) == 0);
+        assert(mkdir("/tmp/pty-test", 0700) == -1 && errno == EEXIST);
+        puts("terminal filesystem identity and guest mkdir: OK");
+    }
+#endif
     else if (!strcmp(argv[1], "success")) return 0;
     else if (!strcmp(argv[1], "jobserver")) {
         const char *flags = getenv("MAKEFLAGS");

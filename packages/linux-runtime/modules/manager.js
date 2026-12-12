@@ -1274,7 +1274,7 @@ export class LinuxRuntimeManager {
         let verdict;
         let verifiedKey = key;
         try {
-          if (process.platform === 'android' && this.arch === 'arm64') {
+          if (process.platform === 'android') {
             const patch = await ensureGuestLibcSeccompPatch(health.paths.rootfs, { architecture: this.arch });
             if (patch.status !== 'patched' && patch.status !== 'already') throw new Error(patch.reason);
             verifiedKey = this._probeKey(record, health.paths);
