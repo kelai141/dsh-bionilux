@@ -456,6 +456,46 @@ test('a failing install leaves the previous active runtime untouched', async () 
   );
 });
 
+for (const resolution of ['finalize', 'rollback']) {
+  test(`a pending host install survives restart and can ${resolution}`, async () => {
+    const dataDir = tempDir();
+    const old = makeManifest();
+    const next = makeManifest({ version: '1.1.0' });
+    const { manager: initial } = makeManager(old, { dataDir });
+    const first = await initial.install(old.manifest);
+    const userFile = 'root/checkpoint.txt';
+    await mkdir(path.join(first.paths.rootfs, 'root'), { recursive: true });
+    await writeFile(path.join(first.paths.rootfs, userFile), 'preserved\n');
+    await initial.dispose();
+
+    const { manager: upgrade } = makeManager(next, { dataDir });
+    const second = await upgrade.install(next.manifest, undefined, { pendingInstallId: 'apk-upgrade' });
+    assert.equal(second.healthy, true);
+    assert.equal(second.pendingInstallId, 'apk-upgrade');
+    await upgrade.dispose();
+
+    const { manager: resumed, io } = makeManager(next, { dataDir });
+    try {
+      const pending = await resumed.verify();
+      assert.equal(pending.instanceId, second.instanceId);
+      assert.equal(pending.healthy, true);
+      assert.equal(existsSync(first.paths.rootfs), true);
+      await resumed[resolution + 'Install']('another-install');
+      assert.equal(resumed.status().pendingInstallId, 'apk-upgrade');
+      await resumed[resolution + 'Install']('apk-upgrade');
+      const active = await resumed.verify();
+      assert.equal(active.healthy, true);
+      assert.equal(active.pendingInstallId, undefined);
+      assert.equal(active.instanceId, resolution === 'finalize' ? second.instanceId : first.instanceId);
+      assert.deepEqual(await readdir(path.join(dataDir, 'instances')), [active.instanceId]);
+      assert.equal(await readFile(path.join(active.paths.rootfs, userFile), 'utf8'), 'preserved\n');
+      assert.deepEqual(io.stats.downloads, []);
+    } finally {
+      await resumed.dispose();
+    }
+  });
+}
+
 test('shared glibc Node is downloaded once and reused across releases', async () => {
   const dataDir = tempDir();
   const first = makeManifest({ version: '1.0.0' });
